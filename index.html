@@ -1594,6 +1594,7 @@ input {
     </div>
     <div class="clock" id="clock" aria-label="Uhrzeit">10:15</div>
     <button class="icon-btn" id="tsBtn" aria-label="Zeitraffer">Real</button>
+    <button class="icon-btn" id="lightBtn" aria-pressed="true" hidden aria-label="Lichterketten">Licht</button>
     <button class="icon-btn" id="soundBtn" aria-pressed="true">Ton</button>
     <button class="icon-btn" id="pauseBtn">Pause</button>
   </header>
@@ -1764,6 +1765,13 @@ input {
           </div>
         </div>
         <div class="choice wide">
+          <span>Stimmung</span>
+          <div class="seg" data-key="zeit">
+            <button data-v="tag" aria-pressed="true">Tag</button
+            ><button data-v="nacht" aria-pressed="false">Weihnachtsnacht ✨</button>
+          </div>
+        </div>
+        <div class="choice wide">
           <span>Spielmodus</span>
           <div class="seg" data-key="kids">
             <button data-v="aus" aria-pressed="true">Normal</button
@@ -1823,7 +1831,7 @@ input {
         </li>
       </ul>
       <button class="btn primary" id="startBtn">Leinen los</button>
-      <p class="ver">Version 25.11.2026</p>
+      <p class="ver">Version 29.12.2026</p>
       <p class="ver">
         Bahngeräusche: Aufnahmen von www.hoerspielbox.de · Funkrauschen: freesound_community (Pixabay) ·
         Musik: „Golden Sea“ von good_b_music (Pixabay)
@@ -2093,8 +2101,356 @@ document.querySelectorAll("img[data-hero]").forEach((i) => {
     if (d <= hw + 40) return -3.0 + ((top + 3.0) * (d - (hw - 5))) / 45;
     return top;
   }
-  const ENV = { weather: "gut", tide: "flut", dir: "BL", mode: "beide", kids: "aus" };
+  const ENV = { weather: "gut", tide: "flut", dir: "BL", mode: "beide", kids: "aus", zeit: "tag" };
   let WAVE_MUL = 1;
+  // ---------- Weihnachtsnacht: leuchtende Fenster, Laternen, Tonnen, Fähre und Lichterketten ----------
+  // Leuchtende Flächen arbeiten nur über emissive (keine zusätzlichen Lichtquellen, damit es auf dem Handy flüssig bleibt);
+  // Lichtpunkte und Lichtkreise am Boden sind additive Punkte bzw. Flächen.
+  const NIGHT = {
+    on: false,
+    lights: true,
+    seq: 0,
+    mats: [],
+    lamps: [],
+    lampMeshes: [],
+    groups: [],
+    uGlow: { value: 0 },
+    reg(m, hex, k) {
+      if (!m || !m.emissive) return m;
+      m.userData.nk = ++this.seq;
+      this.mats.push([m, new THREE.Color(hex).convertSRGBToLinear(), k === undefined ? 1 : k, m.emissive.clone(), m.emissiveIntensity]);
+      return m;
+    },
+    regSelf(m, k, tint) {
+      if (!m || !m.emissive || !m.color || m.userData.nk) return m;
+      const c = m.color.clone().multiplyScalar(k);
+      if (tint) c.multiply(new THREE.Color(tint).convertSRGBToLinear());
+      m.userData.nk = ++this.seq;
+      this.mats.push([m, c, 1, m.emissive.clone(), m.emissiveIntensity]);
+      return m;
+    },
+    // Laterne: Lichtpunkt am Leuchtenkopf und warmer Lichtkreis am Boden
+    lamp(x, y, z, o) {
+      this.lamps.push([x, y, z, o || {}]);
+    },
+    lampMesh(m, o) {
+      this.lampMeshes.push([m, o || {}]);
+    },
+    glowMat(T, time) {
+      return new T.ShaderMaterial({
+        transparent: true,
+        depthWrite: false,
+        blending: T.AdditiveBlending,
+        uniforms: { uTime: time, uScale: { value: 400 }, uOn: { value: 1 } },
+        vertexShader: `attribute vec3 gcol;attribute float gsize;attribute float gfl;uniform float uTime,uScale,uOn;varying vec3 vC;varying float vA;
+          void main(){vec4 mv=modelViewMatrix*vec4(position,1.);gl_Position=projectionMatrix*mv;float d=max(-mv.z,.5);
+          float a=uOn;if(gfl>0.){float ph=fract(uTime/3.+gfl);a*=ph<.3?1.:.12;}
+          vA=a*clamp(1.-d/4200.,0.,1.);vC=gcol;gl_PointSize=vA>0.?clamp(gsize*uScale/d,2.,110.):0.;}`,
+        fragmentShader: `varying vec3 vC;varying float vA;void main(){vec2 q=gl_PointCoord-.5;float r=length(q)*2.;if(r>1.)discard;
+          float core=smoothstep(.3,0.,r);float halo=pow(1.-r,2.2)*.6;gl_FragColor=vec4(vC*(core*1.7+halo)*vA,1.);
+          #include <tonemapping_fragment>
+          #include <encodings_fragment>
+          }`,
+      });
+    },
+    points(T, list, time) {
+      // list: [x,y,z,r,g,b,size,flash]
+      const n = Math.max(1, list.length),
+        P = new Float32Array(n * 3),
+        C = new Float32Array(n * 3),
+        S = new Float32Array(n),
+        F = new Float32Array(n);
+      list.forEach((q, i) => {
+        P.set(q.slice(0, 3), i * 3);
+        C.set(q.slice(3, 6), i * 3);
+        S[i] = q[6];
+        F[i] = q[7] || 0;
+      });
+      const g = new T.BufferGeometry();
+      g.setAttribute("position", new T.BufferAttribute(P, 3));
+      g.setAttribute("gcol", new T.BufferAttribute(C, 3));
+      g.setAttribute("gsize", new T.BufferAttribute(S, 1));
+      g.setAttribute("gfl", new T.BufferAttribute(F, 1));
+      const p = new T.Points(g, this.glowMat(T, time));
+      p.frustumCulled = false;
+      p.renderOrder = 5;
+      if (!list.length) p.visible = false;
+      return p;
+    },
+    // Lichterkette aus Liniensegmenten: dünner leuchtender Strang mit dicht gesetzten Lämpchen (weicher Schein)
+    strand(T, segs, time) {
+      const out = [],
+        o = new T.Object3D(),
+        a = new T.Vector3(),
+        b = new T.Vector3(),
+        bulbs = [];
+      segs.forEach(([p, q]) => {
+        a.fromArray(p);
+        b.fromArray(q);
+        const len = a.distanceTo(b);
+        if (len < 1e-3) return;
+        const gq = new T.BoxGeometry(0.026, 0.026, len + 0.026).toNonIndexed();
+        o.position.copy(a).add(b).multiplyScalar(0.5);
+        o.lookAt(b);
+        o.updateMatrix();
+        gq.applyMatrix4(o.matrix);
+        out.push(gq.attributes.position.array);
+        const n = Math.max(1, Math.round(len / 0.2));
+        for (let i = 0; i < n; i++) {
+          const k = (i + 0.5) / n;
+          bulbs.push([a.x + (b.x - a.x) * k, a.y + (b.y - a.y) * k, a.z + (b.z - a.z) * k, 1.0, 0.66, 0.24, 0.3, 0]);
+        }
+      });
+      const tot = out.reduce((s, x) => s + x.length, 0),
+        P = new Float32Array(tot);
+      let k = 0;
+      out.forEach((x) => {
+        P.set(x, k);
+        k += x.length;
+      });
+      const g = new T.BufferGeometry();
+      g.setAttribute("position", new T.BufferAttribute(P, 3));
+      g.computeBoundingSphere();
+      const grp = new T.Group();
+      const core = new T.Mesh(g, new T.MeshBasicMaterial({ color: new T.Color(2.0, 1.2, 0.38) }));
+      core.renderOrder = 1;
+      const pts = this.points(T, bulbs, time);
+      grp.add(core, pts);
+      return grp;
+    },
+    // Lichterketten nach Fotos: Dachkanten, Stirnseiten und Unterkante
+    trainSegs(kind) {
+      const S = [];
+      const L = (a, b) => S.push([a, b]);
+      if (kind === "coach") {
+        const xr = 6.9, yr = 3.39, zr = 1.37, xb = 5.8, yb = 1.08, zb = 1.19;
+        [-1, 1].forEach((sd) => {
+          L([-xr, yr, sd * zr], [xr, yr, sd * zr]);
+          L([-xb, yb, sd * zb], [xb, yb, sd * zb]);
+        });
+        [-1, 1].forEach((e) => L([e * xr, yr, -zr], [e * xr, yr, zr]));
+      } else if (kind === "flat") {
+        // Gepäckwagen: Geländer oben, Rahmenkante unten, Stirngitter als Rechteck
+        [-1, 1].forEach((sd) => {
+          L([-4.46, 2.24, sd * 1.1], [4.46, 2.24, sd * 1.1]);
+          L([-4.5, 1.17, sd * 1.13], [4.5, 1.17, sd * 1.13]);
+        });
+        [-1, 1].forEach((e) => {
+          L([e * 4.5, 2.24, -1.1], [e * 4.5, 2.24, 1.1]);
+          L([e * 4.5, 2.24, -1.1], [e * 4.5, 1.2, -1.1]);
+          L([e * 4.5, 2.24, 1.1], [e * 4.5, 1.2, 1.1]);
+        });
+      } else if (kind === "lok") {
+        [-1, 1].forEach((sd) => {
+          L([-1.4, 3.37, sd * 1.16], [1.1, 3.37, sd * 1.16]); // Dachkante Führerhaus
+          L([1.07, 3.34, sd * 1.13], [1.07, 1.15, sd * 1.13]); // Führerhaus vorn senkrecht
+          L([-1.37, 3.34, sd * 1.13], [-1.37, 2.36, sd * 1.13]); // Führerhaus hinten senkrecht
+          L([1.07, 2.55, sd * 0.77], [3.08, 2.55, sd * 0.77]); // langer Vorbau oben
+          L([3.15, 2.47, sd * 0.75], [3.15, 1.16, sd * 0.75]); // Stirn vorn senkrecht
+          L([-1.37, 2.35, sd * 0.77], [-3.08, 2.35, sd * 0.77]); // kurzer Vorbau oben
+          L([-3.15, 2.27, sd * 0.75], [-3.15, 1.16, sd * 0.75]); // Stirn hinten senkrecht
+          L([-3.27, 1.1, sd * 1.23], [3.27, 1.1, sd * 1.23]); // Rahmen
+        });
+        L([1.1, 3.37, -1.16], [1.1, 3.37, 1.16]);
+        L([-1.4, 3.37, -1.16], [-1.4, 3.37, 1.16]);
+        L([3.15, 2.52, -0.75], [3.15, 2.52, 0.75]);
+        L([-3.15, 2.32, -0.75], [-3.15, 2.32, 0.75]);
+        L([3.27, 1.1, -1.23], [3.27, 1.1, 1.23]);
+        L([-3.27, 1.1, -1.23], [-3.27, 1.1, 1.23]);
+      }
+      return S;
+    },
+    build(G) {
+      const T = G.T,
+        scene = G.scene,
+        lin = (c) => new T.Color(c).convertSRGBToLinear();
+      scene.updateMatrixWorld(true);
+      // Laternen: Lichtpunkte und Lichtkreise
+      const L = [],
+        pools = [],
+        wp = new T.Vector3();
+      const warm = [1.0, 0.78, 0.45];
+      this.lamps.forEach(([x, y, z, o]) => {
+        L.push([x, y, z, ...(o.col || warm), o.size || 2.2, 0]);
+        if (o.pool !== undefined) pools.push([x, o.pool, z, o.poolR || 7]);
+      });
+      this.lampMeshes.forEach(([m, o]) => {
+        m.getWorldPosition(wp);
+        L.push([wp.x, wp.y - (o.dy || 0), wp.z, ...(o.col || warm), o.size || 2.2, 0]);
+        if (o.drop !== undefined) pools.push([wp.x, wp.y - o.drop + 0.06, wp.z, o.poolR || 7]);
+      });
+      const lampPts = this.points(T, L, G.time);
+      scene.add(lampPts);
+      this.groups.push([lampPts, "n"]);
+      // Lichtkreise als flache, additive Flächen mit weichem Verlauf
+      if (pools.length) {
+        const c = document.createElement("canvas");
+        c.width = c.height = 128;
+        const x = c.getContext("2d"),
+          gr = x.createRadialGradient(64, 64, 0, 64, 64, 64);
+        gr.addColorStop(0, "rgba(255,214,150,0.55)");
+        gr.addColorStop(0.35, "rgba(255,190,120,0.22)");
+        gr.addColorStop(1, "rgba(255,170,100,0)");
+        x.fillStyle = gr;
+        x.fillRect(0, 0, 128, 128);
+        const tx = new T.CanvasTexture(c);
+        const P = [],
+          U = [];
+        pools.forEach(([px, py, pz, r]) => {
+          const q = [
+            [px - r, pz - r, 0, 0],
+            [px + r, pz - r, 1, 0],
+            [px + r, pz + r, 1, 1],
+            [px - r, pz + r, 0, 1],
+          ];
+          [0, 2, 1, 0, 3, 2].forEach((k) => {
+            P.push(q[k][0], py, q[k][1]);
+            U.push(q[k][2], q[k][3]);
+          });
+        });
+        const g = new T.BufferGeometry();
+        g.setAttribute("position", new T.Float32BufferAttribute(P, 3));
+        g.setAttribute("uv", new T.Float32BufferAttribute(U, 2));
+        g.computeBoundingSphere();
+        const pm = new T.Mesh(g, new T.MeshBasicMaterial({ map: tx, transparent: true, depthWrite: false, blending: T.AdditiveBlending, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 }));
+        pm.renderOrder = 4;
+        pm.frustumCulled = false;
+        scene.add(pm);
+        this.groups.push([pm, "n"]);
+      }
+      // Tonnen: rote und grüne Blinklichter (Takt je Tonne versetzt)
+      this.buoys = (G.buoyObjs || []).map((o) => [o, o.b.c === "r" ? 4.25 : 4.4]);
+      const BL = this.buoys.map(([o, h]) => [o.g.position.x, h, o.g.position.z, ...(o.b.c === "r" ? [1.0, 0.12, 0.08] : [0.15, 1.0, 0.35]), 3.2, 0.001 + ((o.b.ph || 0) * 0.159) % 1]);
+      this.buoyPts = this.points(T, BL, G.time);
+      scene.add(this.buoyPts);
+      this.groups.push([this.buoyPts, "n"]);
+      // Fähre: Positionslichter und Lichterkette über die Toppen (Bug – Mast – Heck)
+      {
+        const t = G.tilt,
+          NL = [
+            [0, 18.1, -10.95, 1, 0.95, 0.85, 1.6, 0], // Topplicht
+            [6.35, 8.9, -12.6, 0.1, 1.0, 0.3, 1.4, 0], // Steuerbord grün
+            [-6.35, 8.9, -12.6, 1.0, 0.1, 0.06, 1.4, 0], // Backbord rot
+            [0, 5.2, 28.9, 1, 0.95, 0.85, 1.3, 0], // Hecklicht
+          ];
+        const nav = this.points(T, NL, G.time);
+        t.add(nav);
+        this.groups.push([nav, "n"]);
+        const F = [],
+          cols = [
+            [1, 0.8, 0.45],
+            [1, 0.8, 0.45],
+            [1, 0.2, 0.15],
+            [1, 0.8, 0.45],
+            [0.25, 1, 0.35],
+            [1, 0.8, 0.45],
+            [0.35, 0.55, 1],
+            [1, 0.8, 0.45],
+            [1, 0.85, 0.2],
+          ];
+        const line = (a, b, sag) => {
+          const n = Math.max(2, Math.round(Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]) / 0.7));
+          for (let i = 0; i <= n; i++) {
+            const k = i / n;
+            F.push([a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k - sag * Math.sin(Math.PI * k), a[2] + (b[2] - a[2]) * k, ...cols[F.length % cols.length], 0.4, 0]);
+          }
+        };
+        line([0, 3.9, -28.6], [0, 18.6, -10.7], 0.9);
+        line([0, 18.6, -10.7], [0, 6.6, 28.2], 1.3);
+        const fest = this.points(T, F, G.time);
+        t.add(fest);
+        this.groups.push([fest, "l"]);
+      }
+      // Zug: Lichterketten an jedem Fahrzeug, Wagen innen hell, Führerstand mit Instrumentenlicht
+      const TR = G.TRAIN;
+      if (TR) {
+        TR.list.forEach((c) => {
+          const segs = this.trainSegs(c.kind);
+          if (!segs.length) return;
+          const st = this.strand(T, segs, G.time);
+          c.o.add(st);
+          this.groups.push([st, "l"]);
+          this.groups.push([st.children[1], "p"]);
+          (this.trainStr || (this.trainStr = [])).push([c.o, st.children[1]]);
+        });
+        [TR.coachIn].forEach((g) =>
+          g &&
+          g.traverse((o) => {
+            if (!o.isMesh) return;
+            (Array.isArray(o.material) ? o.material : [o.material]).forEach((m) => this.regSelf(m, 0.42, 0xffe2b8));
+          }),
+        );
+        [TR.cab, TR.cabB].forEach((g) =>
+          g &&
+          g.traverse((o) => {
+            if (!o.isMesh) return;
+            (Array.isArray(o.material) ? o.material : [o.material]).forEach((m) => this.regSelf(m, 0.06, 0xffe2b8));
+          }),
+        );
+      }
+      // Steuerhaus der Fähre: gedämpftes Licht innen
+      if (G.interior)
+        G.interior.traverse((o) => {
+          if (!o.isMesh) return;
+          (Array.isArray(o.material) ? o.material : [o.material]).forEach((m) => this.regSelf(m, 0.07, 0xd8e2ff));
+        });
+      // unbeleuchtete Linien (Zaundrähte, Leinen) nachts abdunkeln
+      this.lines = [];
+      scene.traverse((o) => {
+        if (o.isLine && o.material && o.material.color && !this.lines.some((q) => q[0] === o.material)) this.lines.push([o.material, o.material.color.clone()]);
+      });
+      this.built = true;
+    },
+    // Lichtpunkte folgen den schwimmenden Tonnen; Größe passt zur Kamera
+    update(G, cam) {
+      if (!this.built) return;
+      const k = (G.renderer.getPixelRatio() * G.renderer.domElement.clientHeight * 0.5) / Math.tan(((cam.fov || 60) * Math.PI) / 360);
+      if (this.on) {
+        this.groups.forEach(([o]) => {
+          if (o.material && o.material.uniforms && o.material.uniforms.uScale) o.material.uniforms.uScale.value = k;
+        });
+        const p = this.buoyPts.geometry.attributes.position;
+        this.buoys.forEach(([o, h], i) => {
+          p.setXYZ(i, o.g.position.x, o.g.position.y + h, o.g.position.z);
+        });
+        p.needsUpdate = true;
+        if (this.trainStr) {
+          const cp = cam.getWorldPosition(this.tv || (this.tv = new THREE.Vector3())),
+            vp = this.tv2 || (this.tv2 = new THREE.Vector3());
+          this.trainStr.forEach(([o, pts]) => (pts.visible = this.lights && o.getWorldPosition(vp).distanceTo(cp) > 9));
+        }
+      }
+    },
+    apply() {
+      const on = this.on;
+      this.uGlow.value = on ? 1 : 0;
+      this.mats.forEach(([m, c, k, dE, dK]) => {
+        const tg = [m];
+        const cl = typeof PERF !== "undefined" && PERF.CL && PERF.CL.get(m);
+        if (cl) tg.push(cl);
+        tg.forEach((t) => {
+          if (on) {
+            t.emissive.copy(c);
+            t.emissiveIntensity = k;
+          } else {
+            t.emissive.copy(dE);
+            t.emissiveIntensity = dK;
+          }
+        });
+      });
+      this.groups.forEach(([o, kind]) => (o.visible = on && (kind === "n" || this.lights)));
+      (this.lines || []).forEach(([m, c]) => m.color.copy(c).multiplyScalar(on ? 0.1 : 1));
+      // Sammelkörper sollen den Lichtwechsel nicht als „geändert“ werten
+      if (typeof PERF !== "undefined" && PERF.MG)
+        PERF.MG.forEach((rt) =>
+          rt.list.forEach((sn) => {
+            if (sn.mt && sn.mt.userData && sn.mt.userData.nk) sn.mc = PERF.mstate(sn.mt);
+          }),
+        );
+      const b = $("lightBtn");
+      if (b) b.setAttribute("aria-pressed", this.lights ? "true" : "false");
+    },
+  };
   function waterLevel(t) {
     const p = Math.min(1, Math.max(0, (t - T0) / 2700));
     return ENV.tide === "ebbe" ? 0.25 - 0.2 * p : 2.1 + 0.3 * p;
@@ -6088,7 +6444,7 @@ document.querySelectorAll("img[data-hero]").forEach((i) => {
             S = initState();
           }
           applyEnv();
-          if (["weather", "tide", "dir"].includes(sg.dataset.key)) {
+          if (["weather", "tide", "dir", "zeit"].includes(sg.dataset.key)) {
             clearTimeout(INTRO_TM);
             INTRO_TM = setTimeout(() => {
               INTRO_DRAW = Math.max(INTRO_DRAW, 1);
@@ -6135,6 +6491,11 @@ document.querySelectorAll("img[data-hero]").forEach((i) => {
       ENV.dir === "LB"
         ? `Die MS Langeoog IV liegt im Inselhafen Langeoog am Liegeplatz 2, Bug zur Laderampe. Sie legen rückwärts ab, drehen im Hafenbecken, verlassen den Hafen mit höchstens 5 kn und fahren durchs Wattenmeer und das 2,8 km lange Außentief nach Bensersiel. Dort drehen Sie im Vorhafen den Bug nach Osten und legen längsseits an der Laderampe an. Der Bus nach Esens fährt um ${fmtTime(ROUTES.LB.conn)}, der Umstieg dauert 6 Minuten. Sie müssen also spätestens um ${fmtTime(ROUTES.LB.conn - UMSTIEG)} festmachen.`
         : `Die MS Langeoog IV liegt längsseits an der Kaje in Bensersiel, Bug nach Osten. Das Gepäck kommt über die Laderampe aufs Vorschiff, die Fahrgäste gehen über die seitliche Gangway an Bord. Sie fahren rückwärts nach Westen in den Vorhafen, drehen den Bug nach Norden, verlassen den Hafen mit höchstens 5 kn, fahren durch das 2,8 km lange Außentief zwischen den Steindämmen und dann durchs Wattenmeer zum Inselhafen. Dort fährt die Inselbahn um 11:05 in den Ort. Der Umstieg dauert 6 Minuten, Sie müssen also spätestens um 10:59 festmachen.`;
+    const nt = ENV.zeit === "nacht";
+    $("lightBtn").hidden = !nt;
+    $("envNote").textContent += nt
+      ? " Weihnachtsnacht: Fenster, Laternen und Tonnen leuchten, Fähre und Inselbahn tragen Lichterketten. Oben rechts schaltet „Licht“ die Lichterketten."
+      : "";
     if (!G) return;
     const T = G.T,
       lin = (c) => new T.Color(c).convertSRGBToLinear();
@@ -6155,6 +6516,33 @@ document.querySelectorAll("img[data-hero]").forEach((i) => {
     wu.uHor.value.set(w ? 0xa4acb1 : 0xcad4d9);
     wu.uDeep.value.set(w ? 0x27393a : 0x2f4849);
     wu.uShallow.value.set(w ? 0x55625f : 0x587472);
+    // Weihnachtsnacht: tiefblauer Himmel mit Sternen, Mondlicht, dunkles Wasser
+    G.skyU.uNight.value = nt ? 1 : 0;
+    G.renderer.toneMappingExposure = nt ? 1.05 : 0.8;
+    G.sunI.color.copy(lin(nt ? 0x9fb4e6 : 0xfff1dc));
+    if (nt) {
+      G.skyU.uTop.value.set(w ? 0x0c1018 : 0x081530);
+      G.FOG.set(w ? 0x141a22 : 0x17233a);
+      G.scene.fog.color.copy(lin(w ? 0x141a22 : 0x17233a));
+      G.denU.value = w ? 0.0004 : 0.00026;
+      G.scene.fog.density = G.denU.value;
+      G.skyU.uDark.value = 1;
+      G.sunI.intensity = w ? 0.12 : 0.32;
+      G.hemi.intensity = 0.5;
+      G.hemi.color.copy(lin(0x2c3d66));
+      G.hemi.groundColor.copy(lin(0x15171a));
+      wu.uSpec.value = w ? 0.03 : 0.1;
+      wu.uTop.value.set(0x0e1a33);
+      wu.uHor.value.set(0x1d2a42);
+      wu.uDeep.value.set(0x060c12);
+      wu.uShallow.value.set(0x0c1619);
+    } else {
+      G.hemi.color.copy(lin(0xdfe8ef));
+      G.hemi.groundColor.copy(lin(0x5a604c));
+    }
+    G.updEnv((w ? "schlecht" : "gut") + (nt ? "-nacht" : ""));
+    NIGHT.on = nt;
+    NIGHT.apply();
   }
   function showIntro() {
     phase = "intro";
@@ -6165,6 +6553,10 @@ document.querySelectorAll("img[data-hero]").forEach((i) => {
     $("intro").hidden = false;
     updatePause();
   }
+  $("lightBtn").onclick = () => {
+    NIGHT.lights = !NIGHT.lights;
+    NIGHT.apply();
+  };
   $("startBtn").onclick = () => {
     if (MUS && MUS.on) musicFade(2.5);
     else musicPrime();
@@ -7959,6 +8351,11 @@ float fbm3(vec2 p){float v=0.,a=.53;for(int i=0;i<3;i++){v+=a*noise(p);p*=2.03;a
       c.width = 2048;
       c.height = 384;
       const x = c.getContext("2d");
+      // Leuchtbild für die Weihnachtsnacht: nur die Fensterflächen
+      const ec = document.createElement("canvas");
+      ec.width = 1024;
+      ec.height = 192;
+      const ex = ec.getContext("2d");
       const sx = 2048 / L,
         sy = 384 / H;
       const draw = () => {
@@ -7996,6 +8393,9 @@ float fbm3(vec2 p){float v=0.,a=.53;for(int i=0;i<3;i++){v+=a*noise(p);p*=2.03;a
           x.fillStyle = gg;
           rr(x, X, Y, W, Hh, r);
           x.fill();
+          ex.fillStyle = "#ffd598";
+          rr(ex, X / 2, Y / 2, W / 2, Hh / 2, r / 2);
+          ex.fill();
           x.fillStyle = "rgba(255,255,255,.18)";
           x.fillRect(X + 4, Y + Hh * 0.08, W - 8, 3);
           if (w < 0.8) {
@@ -8022,8 +8422,11 @@ float fbm3(vec2 p){float v=0.,a=.53;for(int i=0;i<3;i++){v+=a*noise(p);p*=2.03;a
         x.textBaseline = "middle";
         x.fillText("Inselbahn   Langeoog", 1024, sill + (384 - sill) / 2 + 4);
       };
+      ex.fillStyle = "#000";
+      ex.fillRect(0, 0, 1024, 192);
       draw();
       const t = tex(c);
+      t.userData = { em: tex(ec) };
       redraw.push(() => {
         draw();
         t.needsUpdate = true;
@@ -8063,11 +8466,18 @@ float fbm3(vec2 p){float v=0.,a=.53;for(int i=0;i<3;i++){v+=a*noise(p);p*=2.03;a
         H = 2.3;
       const hex = "#" + new T.Color(color).getHexString();
       const BODY = std(color, { roughness: 0.28, metalness: 0.12 });
-      const SIDE = std(0xffffff, {
-        map: sideTex(hex, shade(color, 1.35), L, H),
-        roughness: 0.28,
-        metalness: 0.12,
-      });
+      const stx = sideTex(hex, shade(color, 1.35), L, H);
+      const SIDE = NIGHT.reg(
+        std(0xffffff, {
+          map: stx,
+          emissiveMap: stx.userData.em,
+          emissive: 0x000000,
+          roughness: 0.28,
+          metalness: 0.12,
+        }),
+        0xffffff,
+        1.1,
+      );
       // Untergestell und Drehgestelle
       mesh(box(L + 2.0, 0.3, 1.9), BLACK, g, 0, 0.86, 0);
       mesh(box(L + 2.2, 0.08, W + 0.05), BLACK, g, 0, 1.0, 0);
@@ -9143,6 +9553,15 @@ float fbm3(vec2 p){float v=0.,a=.53;for(int i=0;i<3;i++){v+=a*noise(p);p*=2.03;a
         mesh(box(0.06, 1.0, 2.1), OR, g, e * (L / 2 - 0.05), 1.7, 0);
         [0.25, 0.6, 0.95].forEach((y) => mesh(box(0.04, 0.05, 2.1), OR, g, e * (L / 2 - 0.02), 1.2 + y, 0));
       });
+      // seitliches Geländer zwischen den Stirngittern (nach Foto)
+      {
+        const RL = std(0x2b2f33, { roughness: 0.6, metalness: 0.4 });
+        [-1, 1].forEach((sd) => {
+          mesh(box(L - 0.12, 0.045, 0.045), RL, g, 0, 2.2, sd * 1.08);
+          mesh(box(L - 0.12, 0.035, 0.035), RL, g, 0, 1.7, sd * 1.08);
+          for (let x = -L / 2 + 0.06; x <= L / 2 - 0.05; x += 1.5) mesh(box(0.04, 1.0, 0.04), RL, g, Math.min(x, L / 2 - 0.06), 1.7, sd * 1.08);
+        });
+      }
       const CC = [0x2f9b45, 0xc8322a, 0xd8418a, 0xe8901c, 0x2f9b45, 0x2e6fc2];
       for (let i = 0; i < 6; i++) {
         const c = new T.Group();
@@ -9530,7 +9949,8 @@ float fbm3(vec2 p){float v=0.,a=.53;for(int i=0;i<3;i++){v+=a*noise(p);p*=2.03;a
     // ---- Inselhäuser: Wände mit gezeichneter Fassade (Klinker oder Putz, weiße Sprossenfenster mit Gardinen, Haustür, Sockel), Giebel, Ziegeldach mit Überstand und weißen Ortgangbrettern
     const HK=(()=>{
       const R=rng(8642);
-      const facade=st=>{const S=512,c=document.createElement('canvas'),rc=document.createElement('canvas');c.width=c.height=rc.width=rc.height=S;const x=c.getContext('2d'),r=rc.getContext('2d');
+      let nseed=17;const nr=()=>((nseed=(nseed*16807)%2147483647)/2147483647);
+      const facade=st=>{const S=512,c=document.createElement('canvas'),rc=document.createElement('canvas'),ec=document.createElement('canvas');c.width=c.height=rc.width=rc.height=S;ec.width=ec.height=256;const x=c.getContext('2d'),r=rc.getContext('2d'),e=ec.getContext('2d');e.fillStyle='#000';e.fillRect(0,0,256,256);
         r.fillStyle='rgb(0,235,0)';r.fillRect(0,0,S,S);
         const wallFill=(x0,y0,w,h,bw,dirt)=>{
           if(st.brick){x.fillStyle=st.mortar;x.fillRect(x0,y0,w,h);const m=st.rgb,bh=5;
@@ -9547,7 +9967,8 @@ float fbm3(vec2 p){float v=0.,a=.53;for(int i=0;i<3;i++){v+=a*noise(p);p*=2.03;a
           else if(R()<0.5){x.fillStyle='rgba(120,160,90,.7)';x.fillRect(wx+ww*0.2,wy+wh*0.78,ww*0.6,wh*0.22);}
           x.fillStyle='#f3f1ea';x.fillRect(wx+ww/2-1.2,wy,2.4,wh);x.fillRect(wx,wy+wh*0.36,ww,2);
           x.fillStyle='#dcd9cf';x.fillRect(wx-6,wy+wh+3,ww+12,4);x.fillStyle='rgba(0,0,0,.25)';x.fillRect(wx-6,wy+wh+7,ww+12,2);
-          r.fillStyle='rgb(0,38,0)';r.fillRect(wx,wy,ww,wh);};
+          r.fillStyle='rgb(0,38,0)';r.fillRect(wx,wy,ww,wh);
+          if(nr()<0.74){const k=nr();e.fillStyle=k<0.6?'#ffc773':k<0.85?'#ffdca0':'#ff9e5a';e.fillRect(wx/2,wy/2,ww/2,wh/2);e.fillStyle='rgba(0,0,0,.35)';e.fillRect((wx+ww/2-1.2)/2,wy/2,1.4,wh/2);e.fillRect(wx/2,(wy+wh*0.36)/2,ww/2,1.2);}};
         const door=(dx,dy,dw,dh)=>{x.fillStyle='#f3f1ea';x.fillRect(dx-5,dy-5,dw+10,dh+5);x.fillStyle=st.door;x.fillRect(dx,dy,dw,dh);x.fillStyle='rgba(0,0,0,.2)';x.fillRect(dx+dw*0.12,dy+dh*0.5,dw*0.76,dh*0.42);
           x.fillStyle='#31424f';x.fillRect(dx+dw*0.2,dy+dh*0.1,dw*0.6,dh*0.3);x.fillStyle='#f3f1ea';x.fillRect(dx+dw*0.48,dy+dh*0.1,2,dh*0.3);x.fillStyle='#d9c27a';x.fillRect(dx+dw*0.82,dy+dh*0.55,3,8);x.fillStyle='#9a968c';x.fillRect(dx-9,dy+dh,dw+18,6);
           r.fillStyle='rgb(0,110,0)';r.fillRect(dx,dy,dw,dh);};
@@ -9556,8 +9977,8 @@ float fbm3(vec2 p){float v=0.,a=.53;for(int i=0;i<3;i++){v+=a*noise(p);p*=2.03;a
         wallFill(0,256,256,256,7,true);[0.2,0.5,0.8].forEach(f=>win(256*f-15,360,30,86));
         wallFill(256,256,256,256,7,false);[0.39,0.61].forEach(f=>win(256+256*f-12,512-46-62,24,62));
         x.fillStyle='#f3f1ea';x.fillRect(256,256,16,16);
-        const t=new T.CanvasTexture(c);t.encoding=T.sRGBEncoding;t.anisotropy=8;const rt=new T.CanvasTexture(rc);rt.anisotropy=4;
-        return std(0xffffff,{map:t,roughnessMap:rt,roughness:1,envMapIntensity:0.9,side:T.DoubleSide});};
+        const t=new T.CanvasTexture(c);t.encoding=T.sRGBEncoding;t.anisotropy=8;const rt=new T.CanvasTexture(rc);rt.anisotropy=4;const et=new T.CanvasTexture(ec);et.encoding=T.sRGBEncoding;
+        return NIGHT.reg(std(0xffffff,{map:t,roughnessMap:rt,roughness:1,envMapIntensity:0.9,side:T.DoubleSide,emissiveMap:et,emissive:0x000000}),0xffffff,1.15);};
       const ST=[{brick:1,rgb:[154,62,44],mortar:'#cbc2b4',door:'#2f5a3a'},{brick:1,rgb:[168,78,54],mortar:'#d2cabc',door:'#f1eee6'},
         {base:'#f1eee6',door:'#35506e'},{base:'#e9e0cc',door:'#7a2e26'},{brick:1,rgb:[140,56,42],mortar:'#c4bbae',door:'#1f3a54'},{base:'#f4f2ec',door:'#2f5a3a'}];
       const mats=[];const wallMat=i=>mats[i%ST.length]||(mats[i%ST.length]=facade(ST[i%ST.length]));
@@ -9828,6 +10249,7 @@ float fbm3(vec2 p){float v=0.,a=.53;for(int i=0;i<3;i++){v+=a*noise(p);p*=2.03;a
       uTime: time,
       uCov: { value: 0 },
       uDark: { value: 0 },
+      uNight: { value: 0 },
     };
     // Himmel in linearem Licht: Verlauf vom dunstigen Horizont zum tieferen Zenit, Sonnenscheibe mit Hof, Wolken mit Licht- und Schattenseite, hohe Schleierwolken
     const SKY_GL = `vec3 L(vec3 c){return pow(max(c,0.),vec3(2.2));}
@@ -9855,13 +10277,19 @@ float ci=smoothstep(.5,.85,fbm3(u2))*smoothstep(.08,.35,h)*.22*(1.-dark);
 #endif
 
       float a=m*.96;vec3 col=mix(vec3(1.05,1.05,1.04),cc,a/(a+ci*(1.-a)+1e-4));return vec4(col,a+ci*(1.-a));}`;
-    const skyFrag = `uniform vec3 uTop,uHor,uSun;uniform float uTime,uCov,uDark,uEnv;varying vec3 vDir;${NOISE_GL}${SKY_GL}
+    const skyFrag = `uniform vec3 uTop,uHor,uSun;uniform float uTime,uCov,uDark,uEnv,uNight;varying vec3 vDir;${NOISE_GL}${SKY_GL}
     void main(){vec3 d=normalize(vDir);float h=d.y;vec3 hor=L(uHor);vec3 col=skyBase(d,L(uTop),hor,uSun,uDark);
       float s=max(dot(d,uSun),0.);
-      if(uEnv<.5)col+=vec3(1.,.95,.84)*(smoothstep(.99988,.99996,s)*40.+pow(s,1400.)*5.)*(1.-uDark*.96);
+      if(uEnv<.5)col+=vec3(1.,.95,.84)*(smoothstep(.99988,.99996,s)*40.+pow(s,1400.)*5.)*(1.-uDark*.96)*(1.-uNight);
       else col+=vec3(1.,.95,.84)*pow(s,300.)*2.*(1.-uDark);
-      vec4 c=skyCloud(d,uSun,uTime,uCov,uDark);col=mix(col,c.rgb,c.a);
-      col=mix(col,hor,smoothstep(.07,0.,h));if(h<0.)col=mix(hor,L(vec3(.34,.42,.4)),clamp(-h*3.,0.,.75));gl_FragColor=vec4(col,1.);
+      // Mond mit Hof (Weihnachtsnacht)
+      if(uNight>0.){col+=vec3(.82,.88,1.)*(smoothstep(.99975,.9999,s)*3.2+pow(s,900.)*.35+pow(s,60.)*.05)*uNight;}
+      vec4 c=skyCloud(d,uSun,uTime,uCov,uDark);c.rgb*=mix(1.,.06,uNight);
+      // Sterne
+      if(uNight>0.&&h>0.){vec2 sg=vec2(atan(d.z,d.x)*130.,h*130.);vec2 id=floor(sg);vec2 f=fract(sg)-.5;vec2 o=vec2(hash(id+3.1),hash(id+7.7))-.5;float r=hash(id);
+        float st=step(.972,r)*smoothstep(.16,0.,length(f-o*.6))*(.4+.6*fract(r*41.3))*(.75+.25*sin(uTime*2.+r*90.));col+=vec3(.92,.95,1.)*st*1.6*uNight*smoothstep(.03,.3,h)*(1.-c.a);}
+      col=mix(col,c.rgb,c.a);
+      col=mix(col,hor,smoothstep(.07,0.,h));if(h<0.)col=mix(hor,L(vec3(.34,.42,.4))*mix(1.,.08,uNight),clamp(-h*3.,0.,.75));gl_FragColor=vec4(col,1.);
       #include <tonemapping_fragment>
       #include <encodings_fragment>
     }`;
@@ -9992,9 +10420,10 @@ float ci=smoothstep(.5,.85,fbm3(u2))*smoothstep(.08,.35,h)*.22*(1.-dark);
         uShallow: { value: new T.Color(0x587472) },
         uTop: { value: new T.Color(0x6a8fb2) },
         uHor: { value: new T.Color(0xcad4d9) },
+        uNight: skyU.uNight,
       },
       vertexShader: `varying vec3 vW;void main(){vec4 w=modelMatrix*vec4(position,1.);vW=w.xyz;gl_Position=projectionMatrix*viewMatrix*w;}`,
-      fragmentShader: `uniform float uTime,uDens,uAmp,uSpec,uCov,uDark;uniform vec3 uCam,uSun,uFog,uDeep,uShallow,uTop,uHor;uniform sampler2D uDepth,uWav;uniform vec4 uBox,uShip;varying vec3 vW;${NOISE_GL}${SKY_GL}
+      fragmentShader: `uniform float uTime,uDens,uAmp,uSpec,uCov,uDark,uNight;uniform vec3 uCam,uSun,uFog,uDeep,uShallow,uTop,uHor;uniform sampler2D uDepth,uWav;uniform vec4 uBox,uShip;varying vec3 vW;${NOISE_GL}${SKY_GL}
     // Strahl gegen Quader: Länge des Wegs im Quader (für Schatten und Spiegelbild der Fähre)
     float bx(vec3 o,vec3 d,vec3 a,vec3 b){d+=vec3(1e-4);vec3 t1=(a-o)/d,t2=(b-o)/d;vec3 mn=min(t1,t2),mx=max(t1,t2);float tn=max(max(mn.x,mn.y),max(mn.z,0.));float tf=min(min(mx.x,mx.y),mx.z);return max(tf-tn,0.);}
     vec3 sR(vec3 v){return vec3(v.x*uShip.z-v.z*uShip.w,v.y,v.x*uShip.w+v.z*uShip.z);}
@@ -10021,18 +10450,18 @@ float cm=smoothstep(.5-uCov*1.2,.8-uCov,noise(cu)*.85+.08)*smoothstep(0.,.16,rh)
 #else
 float cm=smoothstep(.5-uCov*1.2,.8-uCov,fbm3(cu))*smoothstep(0.,.16,rh);
 #endif
-sk=mix(sk,mix(vec3(.82,.84,.86),vec3(.42,.45,.48),uDark),cm*.32);}
+sk=mix(sk,mix(vec3(.82,.84,.86),vec3(.42,.45,.48),uDark)*mix(1.,.06,uNight),cm*.32);}
       // Fähre: Schlagschatten auf dem Wasser und verzerrtes Spiegelbild des Rumpfs
       {vec2 q=p-uShip.xy;if(dot(q,q)<25600.){vec3 lo=sR(vec3(q.x,0.,q.y));shd=smoothstep(0.,3.,shipHit(lo,sR(uSun)))*(1.-uDark*.7);
-        float rf=smoothstep(0.,2.,shipHit(lo,sR(r)));sk=mix(sk,vec3(.5,.51,.5)*(1.-uDark*.45),rf*.9);}}
+        float rf=smoothstep(0.,2.,shipHit(lo,sR(r)));sk=mix(sk,vec3(.5,.51,.5)*(1.-uDark*.45)*mix(1.,.05,uNight),rf*.9);}}
       float sh=texture2D(uDepth,(p-uBox.xy)/uBox.zw).r;vec3 base=L(mix(uDeep,uShallow,sh));
       // Licht, das durch die Wellenkämme scheint, und diffuser Anteil
       float slope=length(g);float sun=max(dot(n,uSun),0.);
       base*=(.55+.45*sun*(1.-shd));base+=(1.-shd)*L(vec3(.2,.42,.38))*smoothstep(.1,.4,slope)*.22*fade*(1.-uDark*.6);
       vec3 col=mix(base,sk,fres);
       // Schaumkrönchen bei steilen Wellen
-      col=mix(col,vec3(.8,.84,.84),smoothstep(.34,.62,slope)*fade*.5);
-      col=mix(col,vec3(.78,.82,.82),smoothstep(.5,.8,w3.b)*smoothstep(.75,1.25,gust)*fade*clamp(uAmp*.5-.15,0.,1.));
+      float nf=mix(1.,.07,uNight);col=mix(col,vec3(.8,.84,.84)*nf,smoothstep(.34,.62,slope)*fade*.5);
+      col=mix(col,vec3(.78,.82,.82)*nf,smoothstep(.5,.8,w3.b)*smoothstep(.75,1.25,gust)*fade*clamp(uAmp*.5-.15,0.,1.));
       // Sonnenglitzern: in der Nähe scharfe Lichtpunkte, zur Ferne hin ein breiter Lichtpfad
       float rs=max(dot(r,uSun),0.);float ex=mix(320.,60.,clamp(dist/1400.,0.,1.));
       col+=vec3(1.,.93,.8)*(pow(rs,ex)*mix(4.,1.6,clamp(dist/1400.,0.,1.))+pow(rs,24.)*.12)*uSpec*(1.-shd);
@@ -10563,7 +10992,7 @@ sk=mix(sk,mix(vec3(.82,.84,.86),vec3(.42,.45,.48),uDark),cm*.32);}
       for (let i = 0; i < p.count; i++) uv.setXY(i, p.getX(i) / 2, (p.getZ(i) + p.getY(i)) / 2);
       return g;
     };
-    const WIN = std(0x26343e, { roughness: 0.08, metalness: 0.6, envMapIntensity: 1.1 });
+    const WIN = NIGHT.reg(std(0x26343e, { roughness: 0.08, metalness: 0.6, envMapIntensity: 1.1 }), 0xffc06a, 1.0);
     const HFR = new T.BoxGeometry(1.28, 1.48, 0.1), HSILL = new T.BoxGeometry(1.42, 0.07, 0.2), HBV = new T.BoxGeometry(0.05, 1.3, 0.02), HBH = new T.BoxGeometry(1.1, 0.05, 0.02);
     const FRAME = std(0xf2f2ee, { roughness: 0.6 });
     const BRICK = tex(TX.brick),
@@ -12462,10 +12891,12 @@ sk=mix(sk,mix(vec3(.82,.84,.86),vec3(.42,.45,.48),uDark),cm*.32);}
       }
     }
     // Rad- und Fußweg parallel zur Bahn (Westseite) mit Laternen, Graben auf der Ostseite, Weidezaun
+    const LMPK = NIGHT.reg(std(0xf4f4ee, { roughness: 0.3 }), 0xffd38c, 1.6);
     for (let d = 1280; d < RAIL_L - 410; d += 55) {
       const p = railPt(d);
       const x = p.x - p.ty * 11.5,
         n = p.y + p.tx * 12;
+      NIGHT.lamp(x, ISL_TOP + 4.3, -n, { size: 2.4, pool: ISL_TOP + 0.08, poolR: 8 });
       mesh(
         new T.CylinderGeometry(0.06, 0.08, 4.2, 6),
         std(0x2f5d3a, { metalness: 0.4 }),
@@ -12474,7 +12905,7 @@ sk=mix(sk,mix(vec3(.82,.84,.86),vec3(.42,.45,.48),uDark),cm*.32);}
         ISL_TOP + 2.1,
         -n,
       );
-      mesh(new T.SphereGeometry(0.25, 10, 8), std(0xf4f4ee, { roughness: 0.3 }), null, x, ISL_TOP + 4.3, -n);
+      mesh(new T.SphereGeometry(0.25, 10, 8), LMPK, null, x, ISL_TOP + 4.3, -n);
     }
     ribbon(
       RF.deich + 40,
@@ -13582,7 +14013,7 @@ sk=mix(sk,mix(vec3(.82,.84,.86),vec3(.42,.45,.48),uDark),cm*.32);}
     const BRK = stdc(0xd2a59a, { map: TX.brick, roughness: 0.85 }),
       WHT = stdc(0xf4f4ee, { roughness: 0.6 }),
       TILE = stdc(0xffffff, { map: TX.roofR, roughness: 0.75 }),
-      GLW = stdc(0x2a3a44, { roughness: 0.12, metalness: 0.5 }),
+      GLW = NIGHT.reg(stdc(0x2a3a44, { roughness: 0.12, metalness: 0.5 }), 0xffc87e, 1.0),
       TILED = stdc(0xb07060, { map: TX.roofR, roughness: 0.75 }),
       CONC = stdc(0xb4b1aa, { roughness: 0.9 }),
       DARK = stdc(0x1c2024, { roughness: 0.9 }),
@@ -13941,7 +14372,7 @@ sk=mix(sk,mix(vec3(.82,.84,.86),vec3(.42,.45,.48),uDark),cm*.32);}
       // Laternen am Bahnsteig: grüner Mast, weiße Kugelleuchte
       for (let u = 14; u <= 146; u += 26) {
         at(new T.CylinderGeometry(0.07, 0.09, 4.6, 8), stdc(0x5c8a4a, { metalness: 0.4 }), u, PL + 2.3, 7.0);
-        at(new T.SphereGeometry(0.28, 12, 10), stdc(0xf4f4ee, { emissive: 0x333330 }), u, PL + 4.7, 7.0);
+        NIGHT.lampMesh(at(new T.SphereGeometry(0.28, 12, 10), NIGHT.reg(stdc(0xf4f4ee, { emissive: 0x333330 }), 0xffd38c, 1.6), u, PL + 4.7, 7.0), { size: 2.4, drop: 4.7, poolR: 8 });
       }
       // Bahnhofsschild am Bahnsteig
       {
@@ -15130,19 +15561,23 @@ sk=mix(sk,mix(vec3(.82,.84,.86),vec3(.42,.45,.48),uDark),cm*.32);}
           uRad: { value: o.rad || 0.3 },
           uCor: { value: new T.Color(o.cor === undefined ? 0 : o.cor) },
           uCorOn: { value: o.cor === undefined ? 0 : 1 },
+          uNight: skyU.uNight,
+          uNG: NIGHT.uGlow,
+          uGK: { value: o.glow || 0 },
         },
         vertexShader: `varying vec3 vW;varying vec3 vN;varying vec2 vUv;void main(){vUv=uv;mat4 m=modelMatrix;
       #ifdef USE_INSTANCING
       m=modelMatrix*instanceMatrix;
       #endif
       vec4 w=m*vec4(position,1.);vW=w.xyz;vN=normalize(mat3(m)*normal);gl_Position=projectionMatrix*viewMatrix*w;}`,
-        fragmentShader: `uniform vec3 uTop,uHor,uSun,uFog,uTint;uniform float uTime,uDens,uFrame,uT,uRad,uCorOn,uCov,uDark,uA;uniform vec3 uCor;varying vec3 vW;varying vec3 vN;varying vec2 vUv;${NOISE_GL}${SKY_GL}
+        fragmentShader: `uniform vec3 uTop,uHor,uSun,uFog,uTint;uniform float uTime,uDens,uFrame,uT,uRad,uCorOn,uCov,uDark,uA,uNight,uNG,uGK;uniform vec3 uCor;varying vec3 vW;varying vec3 vN;varying vec2 vUv;${NOISE_GL}${SKY_GL}
     void main(){vec3 n=normalize(vN);vec3 v=normalize(cameraPosition-vW);if(dot(n,v)<0.)n=-n;vec3 r=reflect(-v,n);vec3 sk;vec3 hor=L(uHor);
-      if(r.y>0.){sk=skyBase(r,L(uTop),hor,uSun,uDark);vec2 cu=r.xz/(r.y+.07)*1.4+vec2(uTime*.003,uTime*.0015);float cm=smoothstep(.5-uCov*1.2,.8-uCov,fbm3(cu))*smoothstep(0.,.16,r.y);sk=mix(sk,mix(vec3(.95,.95,.93),vec3(.45,.48,.5),uDark),cm*.7);}
+      if(r.y>0.){sk=skyBase(r,L(uTop),hor,uSun,uDark);vec2 cu=r.xz/(r.y+.07)*1.4+vec2(uTime*.003,uTime*.0015);float cm=smoothstep(.5-uCov*1.2,.8-uCov,fbm3(cu))*smoothstep(0.,.16,r.y);sk=mix(sk,mix(vec3(.95,.95,.93),vec3(.45,.48,.5),uDark)*mix(1.,.06,uNight),cm*.7);}
       else sk=mix(hor*.7,L(vec3(.2,.27,.27)),clamp(-r.y*3.,0.,1.));
       float f=.04+.96*pow(1.-max(dot(n,v),0.),5.);
       vec3 col=mix(L(uTint),sk,clamp(f*.9+.16,0.,1.));col+=vec3(1.,.95,.85)*pow(max(dot(r,uSun),0.),400.)*6.*(1.-uDark);
       float a=1.;if(uT>.5)a=clamp(uA+f*.55,0.,.8);
+      if(uGK*uNG>0.){col=mix(col,L(vec3(1.,.8,.52))*1.5,.82*uGK*uNG);a=mix(a,.94,uGK*uNG);}
       if(uFrame>0.){vec2 q=abs(vUv-.5)*2.;float rad=uRad;vec2 k=max(q-(1.-rad),0.);if(max(q.x,q.y)>1.-uFrame||length(k)>rad-uFrame*.8){col=L(vec3(.11,.12,.13));a=1.;}if(length(k)>rad){if(uCorOn>.5){col=L(uCor);a=1.;}else discard;}}
       col=mix(col,L(uFog),1.-exp(-pow(uDens*length(cameraPosition-vW),2.)));gl_FragColor=vec4(col,a);
       #include <tonemapping_fragment>
@@ -15286,7 +15721,7 @@ sk=mix(sk,mix(vec3(.82,.84,.86),vec3(.42,.45,.48),uDark),cm*.32);}
     const SW1=[],SW2=[],FW2=[-3.65,-1.4,1.4,3.65].map(x=>[x,1.45,6.4,0.85]);
     for(let q=12.6;q>=-24;q-=2.45){if(q<-7.6&&q>-14.6)continue;SW1.push([q,1.35,4.05,0.9]);}
     for(let q=14.0;q>=-6.8;q-=2.1)SW2.push([q,1.5,6.25,1.05]);
-    const CEIL=std(0xf2f0e8,{roughness:.9,emissive:lin(0x45443c)}),CARP=std(0x2f4a66,{roughness:1});
+    const CEIL=NIGHT.reg(std(0xf2f0e8,{roughness:.9,emissive:lin(0x45443c)}),0xffe0a8,1.0),CARP=std(0x2f4a66,{roughness:1});
     const salon=(w,h,d,y0,sc,sideWin,frontWin)=>{const t=0.1,s0=sc-d/2,s1=sc+d/2;
       const cut=(list,lo,hi,put)=>{const yb=list[0][2]-list[0][3]/2,yt=list[0][2]+list[0][3]/2;put(lo,hi,y0,yb);put(lo,hi,yt,y0+h);let p=lo;
         list.slice().sort((a,b)=>a[0]-b[0]).forEach(q=>{const a=q[0]-q[1]/2;if(a>p+0.001)put(p,a,yb,yt);p=q[0]+q[1]/2;});if(hi>p+0.001)put(p,hi,yb,yt);};
@@ -15366,7 +15801,7 @@ sk=mix(sk,mix(vec3(.82,.84,.86),vec3(.42,.45,.48),uDark),cm*.32);}
     [-3.65, -1.4, 1.4, 3.65].forEach((x) => addWin(x, 6.4, 15.05, 1.45, 0.85, "z"));
     {
       const geo = new T.BoxGeometry(1, 1, 1);
-      const im = new T.InstancedMesh(geo, glassMat({ frame: 0.07, transp: 1, amin: 0.32, tint: 0x1c2e38 }), winList.length);
+      const im = new T.InstancedMesh(geo, glassMat({ frame: 0.07, transp: 1, amin: 0.32, tint: 0x1c2e38, glow: 1 }), winList.length);
       im.renderOrder = 2;
       const o = new T.Object3D();
       winList.forEach((w, i) => {
@@ -17753,6 +18188,7 @@ sk=mix(sk,mix(vec3(.82,.84,.86),vec3(.42,.45,.48),uDark),cm*.32);}
             std(0x8f9497, { metalness: 0.5 }),
             pts.length,
           );
+        pts.forEach((p) => NIGHT.lamp(p[0], ISL_TOP + 8.8, -p[1], { size: 3.4, pool: ISL_TOP + 0.08, poolR: 15 }));
         const o = new T.Object3D();
         pts.forEach((p, i) => {
           o.position.set(p[0], ISL_TOP + 4.5, -p[1]);
@@ -18347,7 +18783,7 @@ sk=mix(sk,mix(vec3(.82,.84,.86),vec3(.42,.45,.48),uDark),cm*.32);}
             for (let i = 1; i <= nl; i++) {
               const z = -len / 2 + (i * len) / (nl + 1);
               mesh(new T.CylinderGeometry(0.06, 0.08, 4.2, 6), RAILW, g, 0, TOP + 2.1, z);
-              mesh(new T.BoxGeometry(0.3, 0.18, 0.8), RAILW, g, 0, TOP + 4.2, z);
+              NIGHT.lampMesh(mesh(new T.BoxGeometry(0.3, 0.18, 0.8), RAILW, g, 0, TOP + 4.2, z), { size: 2.2, dy: 0.15, drop: 4.2, poolR: 7 });
             }
           });
         }
@@ -19130,6 +19566,7 @@ sk=mix(sk,mix(vec3(.82,.84,.86),vec3(.42,.45,.48),uDark),cm*.32);}
               std(0x8f9497, { metalness: 0.5 }),
               pts.length,
             );
+          pts.forEach((p) => NIGHT.lamp(p[0], ISL_TOP + 8.8, -p[1], { size: 3.4, pool: ISL_TOP + 0.08, poolR: 15 }));
           const o = new T.Object3D();
           pts.forEach((p, i) => {
             o.position.set(p[0], ISL_TOP + 4.5, -p[1]);
@@ -20076,7 +20513,6 @@ sk=mix(sk,mix(vec3(.82,.84,.86),vec3(.42,.45,.48),uDark),cm*.32);}
     }
     g.TRAIN.cab.visible = inLok;
     g.TRAIN.coachIn.visible = railCam && pane === "wagen";
-    g.TRAIN.glassA.forEach((m) => (m.visible = !(inLok && pane === "lok")));
     if (phase === "cut" && CS) {
       cam = cutCamera(g, tR);
     } else if (railCam) {
@@ -20101,6 +20537,8 @@ sk=mix(sk,mix(vec3(.82,.84,.86),vec3(.42,.45,.48),uDark),cm*.32);}
       g.camC.lookAt(S.x, heave + dy + 6, -S.y);
       cam = g.camC;
     }
+    // Außenwände der Lok fehlen nur, wenn wirklich aus dem Führerstand geschaut wird (sonst sah man in Filmszenen die cremefarbene Innenseite)
+    g.TRAIN.glassA.forEach((m) => (m.visible = !(inLok && pane === "lok" && cam === g.camR)));
     {
       const fin = phase === "docked" || phase === "train";
       const atB = ENV.dir === "LB" ? fin : S.moored && !(S.releaseT > 0);
@@ -20228,6 +20666,7 @@ sk=mix(sk,mix(vec3(.82,.84,.86),vec3(.42,.45,.48),uDark),cm*.32);}
         if (c) c.visible = l.getWorldPosition(lp).distanceTo(cp) < 45;
       });
     }
+    NIGHT.update(g, cam);
     PERF.update(g, cam);
     g.renderer.render(g.scene, cam);
   }
@@ -20542,9 +20981,10 @@ sk=mix(sk,mix(vec3(.82,.84,.86),vec3(.42,.45,.48),uDark),cm*.32);}
       list.forEach((c) => c.o.layers.set(31));
     },
     MATS: new Map(),
+    CL: new Map(),
     sig(m) {
       const t = (x) => (x ? x.uuid : "");
-      return [m.type, t(m.map), t(m.normalMap), t(m.roughnessMap), t(m.metalnessMap), t(m.emissiveMap), t(m.aoMap), t(m.bumpMap), t(m.envMap), t(m.lightMap), m.roughness, m.metalness, m.side, m.emissive ? m.emissive.getHexString() : "", m.emissiveIntensity, m.envMapIntensity, m.flatShading, m.fog, m.wireframe, m.shininess, m.polygonOffset, m.polygonOffsetFactor, m.polygonOffsetUnits, m.normalScale ? m.normalScale.x + "," + m.normalScale.y : "", m.onBeforeCompile ? String(m.onBeforeCompile).length + ":" + (m.customProgramCacheKey ? m.customProgramCacheKey() : "") : "", m.name].join("|");
+      return [m.type, t(m.map), t(m.normalMap), t(m.roughnessMap), t(m.metalnessMap), t(m.emissiveMap), t(m.aoMap), t(m.bumpMap), t(m.envMap), t(m.lightMap), m.roughness, m.metalness, m.side, m.emissive ? m.emissive.getHexString() : "", m.emissiveIntensity, m.envMapIntensity, m.flatShading, m.fog, m.wireframe, m.shininess, m.polygonOffset, m.polygonOffsetFactor, m.polygonOffsetUnits, m.normalScale ? m.normalScale.x + "," + m.normalScale.y : "", m.onBeforeCompile ? String(m.onBeforeCompile).length + ":" + (m.customProgramCacheKey ? m.customProgramCacheKey() : "") : "", m.name, m.userData && m.userData.nk ? "N" + m.userData.nk : ""].join("|");
     },
     matFor(m) {
       const k = this.sig(m);
@@ -20558,6 +20998,7 @@ sk=mix(sk,mix(vec3(.82,.84,.86),vec3(.42,.45,.48),uDark),cm*.32);}
         r.userData = m.userData;
         this.MATS.set(k, r);
       }
+      if (m.userData && m.userData.nk) this.CL.set(m, r);
       return [k, r];
     },
     mergeRoot(root) {
@@ -20910,15 +21351,21 @@ sk=mix(sk,mix(vec3(.82,.84,.86),vec3(.42,.45,.48),uDark),cm*.32);}
       setPane("karte");
     } else {
       setPane(pane);
-      applyEnv();
+      try {
+        NIGHT.build(G);
+      } catch (e) {
+        console.warn("Weihnachtsnacht", e);
+      }
       try {
         G.scene.updateMatrixWorld(true);
         PERF.scan(G.scene);
         PERF.lastScan = 1;
+        NIGHT.groups.forEach(([o]) => (o.visible = true));
         G.renderer.compile(G.scene, G.camC);
       } catch (e) {
         console.warn(e);
       }
+      applyEnv();
     }
     WORLD_READY = true;
     const sb = $("startBtn");
